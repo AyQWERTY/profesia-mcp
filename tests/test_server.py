@@ -52,8 +52,13 @@ def site(network, *suggestions):
     def handler(request):
         if request.url == client.SUGGEST_URL:
             return network.response(json.dumps({"data": data}))
-        searched = "params" in request.options
-        return network.response(NO_MATCH if searched else LISTING)
+        params = request.options.get("params")
+        if params is None:
+            return network.response(LISTING)
+        response = network.response(NO_MATCH)
+        if "region_id" in params:
+            response.url = f"{client.LISTING_URL}exampleville/"
+        return response
 
     network.handler = handler
 
@@ -137,6 +142,27 @@ def test_unknown_city(network):
     site(network)
 
     assert "could not locate" in error_text("search_jobs", {"city": "Nowhere"})
+
+
+@pytest.mark.parametrize("region_id", ["999", ""])
+def test_unknown_region_id(network, region_id):
+    def handler(request):
+        response = network.response(NO_MATCH)
+        response.url = f"{client.LISTING_URL}?region_id={region_id}&page_num=1"
+        return response
+
+    network.handler = handler
+
+    assert error_text("search_jobs", {"region_id": region_id}) == (
+        f"profesia.sk does not know region_id {region_id!r}. Get a valid one from "
+        "suggest_location, or pass city."
+    )
+
+
+def test_site_wide_search(network):
+    site(network)
+
+    assert "(site-wide)" in output_text("search_jobs", {})
 
 
 @pytest.mark.parametrize(
