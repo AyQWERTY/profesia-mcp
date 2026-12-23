@@ -29,6 +29,8 @@ LISTING_URL = f"{SITE_URL}/praca/"
 SUGGEST_URL = f"{SITE_URL}/sk/regions/suggest"
 ALLOWED_HOSTS = frozenset({"www.profesia.sk", "profesia.sk"})
 MAX_REDIRECTS = 5
+# The docstring of the suggest_location tool names this number.
+SUGGEST_LIMIT = 10
 SALARY_PERIODS: dict[SalaryPeriod, str] = {"month": "m", "hour": "h"}
 WORK_MODES: dict[WorkMode, str] = {"onsite": "0", "remote": "1", "hybrid": "2"}
 
@@ -80,7 +82,7 @@ async def fetch_suggestions(query: str) -> str:
             session,
             "GET",
             SUGGEST_URL,
-            params={"q": query, "limit": 10, "token": token},
+            params={"q": query, "limit": SUGGEST_LIMIT, "token": token},
         )
     http.check_status(response)
     return response.text

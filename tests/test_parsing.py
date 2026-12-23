@@ -46,7 +46,7 @@ def test_result_row():
         "salary": "1 000 EUR/mesiac",
         "url": "https://www.profesia.sk/praca/example-firm/O100?page_num=2",
         "posted": "Pred 2 dňami",
-        "extra": ["Home office"],
+        "badges": ["Home office"],
     }
 
 
@@ -96,7 +96,7 @@ OFFER = """
     <span itemprop="jobLocation">Exampleville</span>
     <span itemprop="employmentType">full-time</span>
     <span class="salary-range">1 000 EUR/mesiac</span>
-    <span itemprop="datePosted">1. 1. 2026</span>
+    <span itemprop="datePosted">2026-01-01</span>
     <div class="details-section">
       <h4>Duties</h4>
       <ul><li>Boil water</li><li>Take notes</li></ul>
@@ -115,7 +115,7 @@ def test_offer():
         "location": "Exampleville",
         "employment_type": "full-time",
         "salary": "1 000 EUR/mesiac",
-        "posted": "1. 1. 2026",
+        "posted": "2026-01-01",
         "badges": ["Suitable for graduates"],
         "description": "**Duties**\n\n- Boil water\n- Take notes",
         "company": "We make\nkettles.",

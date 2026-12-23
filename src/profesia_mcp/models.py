@@ -17,7 +17,7 @@ class Offer(BaseModel):
     url: str | None = None
     # Relative posting time from the search results, e.g. "Pred 2 týždňami".
     posted: str | None = None
-    extra: list[str] = []
+    badges: list[str] = []
 
 
 class SearchResults(BaseModel):

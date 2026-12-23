@@ -150,9 +150,9 @@ def _parse_row(row: LexborNode) -> Offer | None:
     href = link.attributes.get("href")
 
     # Only the money badge is a salary; every other badge (accommodation,
-    # languages, perks, ...) is a generic extra tag.
+    # languages, perks, ...) is kept as a badge.
     salary: str | None = None
-    extra: list[str] = []
+    badges: list[str] = []
     for label in row.css(".label"):
         svg = label.css_first("svg.icon")
         is_salary = (
@@ -162,7 +162,7 @@ def _parse_row(row: LexborNode) -> Offer | None:
         if is_salary:
             salary = text
         elif text:
-            extra.append(text)
+            badges.append(text)
 
     title = row.css_first(".title")
     employer = row.css_first(".employer")
@@ -175,7 +175,7 @@ def _parse_row(row: LexborNode) -> Offer | None:
         salary=salary,
         url=_strip_search_id(f"{SITE_URL}{href}") if href else None,
         posted=posted.text() if posted is not None else None,
-        extra=extra,
+        badges=badges,
     )
 
 
