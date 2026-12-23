@@ -1,11 +1,12 @@
 import json
 
 from .models import (
-    SALARY_PERIODS,
     LocationSuggestion,
     Offer,
     OfferDetail,
+    SalaryPeriod,
     SearchResults,
+    WorkMode,
 )
 
 
@@ -20,9 +21,9 @@ def format_search(
     where: str | None,
     radius_km: int,
     page: int,
-    min_salary: int | None,
-    salary_period: str,
-    work_mode: str | None,
+    min_salary: int,
+    salary_period: SalaryPeriod,
+    work_mode: WorkMode,
 ) -> str:
     offers, total = results.offers, results.total
     if total is None:
@@ -37,12 +38,8 @@ def format_search(
         )
         tail = ".\n"
 
-    salary = (
-        ""
-        if min_salary is None
-        else f", min salary {min_salary} EUR/{SALARY_PERIODS[salary_period]}"
-    )
-    work = "" if work_mode is None else f", work mode {work_mode}"
+    salary = f", min salary {min_salary} EUR/{salary_period}" if min_salary else ""
+    work = "" if work_mode == "any" else f", work mode {work_mode}"
     term = "" if not keyword else f" for {keyword!r}"
     if where is None:
         head = f"{count}{term} (site-wide){salary}{work}{tail}"

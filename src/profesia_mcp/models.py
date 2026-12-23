@@ -1,20 +1,12 @@
+from typing import Literal
+
 from pydantic import BaseModel
 
 SITE_URL = "https://www.profesia.sk"
 
-# The fixed radius buckets the site understands (km).
-AVAILABLE_RADIUS_KM = [0, 10, 20, 30, 60, 100]
-DEFAULT_RADIUS_KM = 30
-MAX_RADIUS_KM = max(AVAILABLE_RADIUS_KM)
-
-# The salary filter is a minimum threshold expressed per period; the site only
-# understands these two periods. The values double as the display labels.
-SALARY_PERIODS = {"m": "month", "h": "hour"}
-DEFAULT_SALARY_PERIOD = "m"
-
-# The three work-location buckets the site offers, keyed by the name the caller
-# uses; the values are the ``remote_work`` codes.
-WORK_MODES = {"onsite": "0", "remote": "1", "hybrid": "2"}
+RadiusKm = Literal[0, 10, 20, 30, 60, 100]
+SalaryPeriod = Literal["month", "hour"]
+WorkMode = Literal["any", "onsite", "remote", "hybrid"]
 
 
 class Offer(BaseModel):
