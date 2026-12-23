@@ -1,6 +1,6 @@
 [project]
 name = "profesia-mcp"
-version = "0.2.4"
+version = "0.3.0"
 description = "Search jobs on Profesia, a Slovak job board."
 readme = "README.md"
 license = "MIT"
