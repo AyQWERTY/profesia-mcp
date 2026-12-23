@@ -1,13 +1,4 @@
-# Python-generated files
+.venv/
 __pycache__/
-*.py[oc]
-build/
+.pytest_cache/
 dist/
-wheels/
-*.egg-info
-
-# Virtual environments
-.venv
-
-# uv lock file (per-environment, regenerated on install; not needed in the repo)
-uv.lock

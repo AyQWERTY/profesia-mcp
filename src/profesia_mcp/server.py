@@ -1,33 +1,22 @@
-"""MCP server exposing profesia.sk job search (built on FastMCP).
-
-Tools
------
-* ``search_jobs`` -- free-text search in a city with a km radius, returns a
-  markdown table of matching offers.
-* ``suggest_location`` -- resolve a city/region name to the concrete
-  locations (with numeric ``region_id``) the search endpoint understands.
-* ``read_job`` -- read one offer's full details (by its URL from
-  ``search_jobs``) and return them as a markdown document.
-"""
-
-from __future__ import annotations
-
-import json
+from importlib.metadata import version
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
-from .searcher import (
+from . import client, formatting, parsing
+from .models import (
     DEFAULT_RADIUS_KM,
     DEFAULT_SALARY_PERIOD,
     MAX_RADIUS_KM,
     SALARY_PERIODS,
     WORK_MODES,
-    Profesia,
+    LocationSuggestion,
 )
 
 mcp = FastMCP(
     name="profesia-mcp",
-    version="0.2.4",
+    version=version("profesia-mcp"),
     instructions=(
         "Search jobs on profesia.sk (Slovak job board). Usually pass keyword "
         "plus a Slovak city to search_jobs directly; it resolves the city "
@@ -36,23 +25,37 @@ mcp = FastMCP(
         "name (or its region_id) back to search_jobs. Use read_job with an "
         "offer's URL (from search_jobs) to get its full details."
     ),
+    on_duplicate="error",
 )
 
 
-# One client per process: the HTTP session and the anti-bot token are reused
-# across tool calls instead of being rebuilt on every request.
-_client = Profesia()
+def _read_only(title: str) -> ToolAnnotations:
+    return ToolAnnotations(
+        title=title,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
 
 
-def _resolve_region_id(client: Profesia, city: str) -> tuple[str, str]:
+async def _suggest(city: str) -> list[LocationSuggestion]:
+    if not city.strip():
+        return []
+    return parsing.parse_suggestions(await client.fetch_suggestions(city))
+
+
+async def _resolve_region_id(city: str) -> tuple[str, str]:
     """Resolve a place name to (region_id, resolved_name).
 
-    Prefers an exact municipality match; otherwise returns the top
-    suggestion. Raises ValueError if nothing matches.
+    Prefers an exact municipality match; otherwise returns the top suggestion.
     """
-    suggestions = client.suggest_location(city)
+    suggestions = await _suggest(city)
     if not suggestions:
-        raise ValueError(f"could not locate any place named {city!r}")
+        raise ToolError(
+            f"could not locate any place named {city!r}. Check the spelling or pass "
+            "a nearby town."
+        )
 
     lowered = city.strip().lower()
     for s in suggestions:
@@ -70,18 +73,10 @@ def _resolve_region_id(client: Profesia, city: str) -> tuple[str, str]:
         "place name to search_jobs.city, or a region_id from here to "
         "search_jobs.region_id, to pin the exact location."
     ),
-    annotations={
-        "title": "Suggest a location",
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": True,
-    },
+    annotations=_read_only("Suggest a location"),
 )
-def suggest_location(city: str) -> str:
-    suggestions = _client.suggest_location(city)
-    payload = [s.asdict() for s in suggestions]
-    return json.dumps(payload, ensure_ascii=False, indent=2)
+async def suggest_location(city: str) -> str:
+    return formatting.format_suggestions(await _suggest(city))
 
 
 @mcp.tool(
@@ -100,15 +95,9 @@ def suggest_location(city: str) -> str:
         "home); omit it for no filter. Returns a markdown "
         "table preceded by the total number of offers matching the search."
     ),
-    annotations={
-        "title": "Search job offers",
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": True,
-    },
+    annotations=_read_only("Search job offers"),
 )
-def search_jobs(
+async def search_jobs(
     keyword: str | None = None,
     city: str | None = None,
     region_id: str | None = None,
@@ -119,65 +108,55 @@ def search_jobs(
     work_mode: str | None = None,
 ) -> str:
     if page < 1:
-        raise ValueError("page must be a positive integer")
+        raise ToolError("page must be a positive integer. Pass 1 or higher.")
     if not 0 <= radius_km <= MAX_RADIUS_KM:
-        raise ValueError(f"radius_km must be between 0 and {MAX_RADIUS_KM}")
+        raise ToolError(
+            f"radius_km must be between 0 and {MAX_RADIUS_KM}. Pass a value in "
+            "this range."
+        )
     period = DEFAULT_SALARY_PERIOD
     if min_salary is not None:
         if min_salary < 1:
-            raise ValueError("min_salary must be a positive integer")
+            raise ToolError(
+                "min_salary must be a positive integer. Pass 1 or higher, or omit it."
+            )
         if salary_period is not None:
             period = salary_period
             if period not in SALARY_PERIODS:
-                raise ValueError(
-                    f"salary_period must be one of {', '.join(SALARY_PERIODS)}"
+                raise ToolError(
+                    f"salary_period must be one of {', '.join(SALARY_PERIODS)}. "
+                    "Pass one of these, or omit it."
                 )
     elif salary_period is not None:
-        raise ValueError("salary_period requires min_salary")
+        raise ToolError(
+            "salary_period requires min_salary. Pass min_salary, or omit salary_period."
+        )
     if work_mode is not None and work_mode not in WORK_MODES:
-        raise ValueError(f"work_mode must be one of {', '.join(WORK_MODES)}")
+        raise ToolError(
+            f"work_mode must be one of {', '.join(WORK_MODES)}. Pass one of these, "
+            "or omit it."
+        )
 
     rid, where = region_id, None
     if city is not None:
         # A place name takes precedence over an explicit region_id.
-        rid, where = _resolve_region_id(_client, city)
+        rid, where = await _resolve_region_id(city)
     elif rid is not None:
         where = f"region_id {rid}"
 
-    offers, total = _client.search(
-        keyword=keyword,
-        region_id=rid,
-        radius_km=radius_km,
-        page=page,
-        min_salary=min_salary,
-        salary_period=period,
-        work_mode=work_mode,
+    html = await client.fetch_search(
+        keyword, rid, radius_km, page, min_salary, period, work_mode
     )
-
-    if total is None:
-        # No count rendered (typically zero results): the page itself is
-        # all we know.
-        count = f"Found {len(offers)} offer(s)"
-        tail = f", page {page}.\n"
-    else:
-        count = (
-            f"Found {total:,} offer(s) matching the search "
-            f"(page {page} lists {len(offers)})"
-        )
-        tail = ".\n"
-
-    salary = (
-        ""
-        if min_salary is None
-        else f", min salary {min_salary} EUR/{SALARY_PERIODS[period]}"
+    return formatting.format_search(
+        parsing.parse_search(html, page),
+        keyword,
+        where,
+        radius_km,
+        page,
+        min_salary,
+        period,
+        work_mode,
     )
-    work = "" if work_mode is None else f", work mode {work_mode}"
-    term = "" if not keyword else f" for {keyword!r}"
-    if where is None:
-        head = f"{count}{term} (site-wide){salary}{work}{tail}"
-    else:
-        head = f"{count}{term} near {where}, radius={radius_km}km{salary}{work}{tail}"
-    return head + Profesia.to_markdown(offers)
 
 
 @mcp.tool(
@@ -188,23 +167,7 @@ def search_jobs(
         "date), badges, the full description/requirements text and the "
         "company info block."
     ),
-    annotations={
-        "title": "Read one job offer",
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": True,
-    },
+    annotations=_read_only("Read one job offer"),
 )
-def read_job(url: str) -> str:
-    return _client.get_offer(url).to_markdown()
-
-
-def main() -> None:
-    # The banner is printed to stdout; over stdio that stream is the JSON-RPC
-    # channel, so a banner would corrupt it. Keep it disabled for server runs.
-    mcp.run(show_banner=False)
-
-
-if __name__ == "__main__":
-    main()
+async def read_job(url: str) -> str:
+    return formatting.format_offer(parsing.parse_offer(await client.fetch_offer(url)))

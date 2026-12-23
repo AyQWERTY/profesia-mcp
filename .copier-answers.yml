@@ -1,0 +1,10 @@
+# Changes here are overwritten by Copier. Never edit this file by hand.
+_commit: v0.2.1
+_src_path: gh:AyQWERTY/mcp-kit
+copyright_holder: AyQWERTY
+copyright_year: 2026
+description: Search jobs on Profesia, a Slovak job board.
+github_owner: AyQWERTY
+project_name: profesia-mcp
+site_name: Profesia
+site_url: https://www.profesia.sk

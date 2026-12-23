@@ -1,5 +1,6 @@
-"""profesia-mcp -- MCP server for profesia.sk job search."""
+from .server import mcp
 
-from .searcher import LocationSuggestion, Offer, Profesia
 
-__all__ = ["LocationSuggestion", "Offer", "Profesia"]
+def main() -> None:
+    # To print the banner, FastMCP also checks PyPI for a newer release of itself.
+    mcp.run(show_banner=False)

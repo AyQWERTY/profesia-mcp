@@ -1,0 +1,296 @@
+import asyncio
+import json
+
+import pytest
+from fastmcp import Client
+from mcp.types import TextContent
+
+from profesia_mcp import client
+from profesia_mcp.server import mcp
+
+OFFER_URL = "https://www.profesia.sk/praca/example-firm/O100"
+LISTING = '<div region-api-token="made-up-token"></div>'
+NO_MATCH = '<div class="search-card no-result"></div>'
+OFFER = '<main id="detail"><h1>Kettle tester</h1><h2>Example Firm</h2></main>'
+
+
+def call(tool, arguments):
+    async def run():
+        async with Client(mcp) as session:
+            return await session.call_tool(tool, arguments, raise_on_error=False)
+
+    return asyncio.run(run())
+
+
+def only_text(result):
+    [content] = result.content
+    assert isinstance(content, TextContent)
+    return content.text
+
+
+def error_text(tool, arguments):
+    result = call(tool, arguments)
+    assert result.is_error
+    return only_text(result)
+
+
+def output_text(tool, arguments):
+    result = call(tool, arguments)
+    assert not result.is_error
+    text = only_text(result)
+    assert result.structured_content == {"result": text}
+    return text
+
+
+def site(network, *suggestions):
+    """Answer like the site, with the given (region_id, name, type) suggestions."""
+    data = [
+        {"region_id": i, "region_name": name, "region_type": kind}
+        for i, name, kind in suggestions
+    ]
+
+    def handler(request):
+        if request.url == client.SUGGEST_URL:
+            return network.response(json.dumps({"data": data}))
+        searched = "params" in request.options
+        return network.response(NO_MATCH if searched else LISTING)
+
+    network.handler = handler
+
+
+def test_tool_list():
+    async def run():
+        async with Client(mcp) as session:
+            return await session.list_tools()
+
+    tools = asyncio.run(run())
+
+    assert [tool.name for tool in tools] == [
+        "suggest_location",
+        "search_jobs",
+        "read_job",
+    ]
+    for tool in tools:
+        assert tool.annotations
+        assert tool.annotations.title
+        assert tool.annotations.read_only_hint
+        assert tool.annotations.open_world_hint
+
+
+def test_token_and_suggest_in_one_session(network, monkeypatch):
+    opened = []
+    new_session = client.http.new_session
+    monkeypatch.setattr(
+        client.http, "new_session", lambda: opened.append(1) or new_session()
+    )
+    site(network, (7, "Exampleville", "municipality"))
+
+    text = output_text("suggest_location", {"city": "Example"})
+
+    assert json.loads(text) == [
+        {"region_id": "7", "name": "Exampleville", "region_type": "municipality"}
+    ]
+    assert len(opened) == 1
+    assert network.requests == [
+        ("GET", client.LISTING_URL, {}),
+        (
+            "GET",
+            client.SUGGEST_URL,
+            {"params": {"q": "Example", "limit": 10, "token": "made-up-token"}},
+        ),
+    ]
+
+
+def test_suggest_blank_name(network):
+    assert output_text("suggest_location", {"city": "  "}) == "[]"
+    assert network.requests == []
+
+
+def test_suggest_refused(network):
+    network.handler = lambda request: network.response(
+        LISTING, status=401 if request.url == client.SUGGEST_URL else 200
+    )
+
+    assert "HTTP 401" in error_text("suggest_location", {"city": "Example"})
+    assert len(network.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("city", "region_id", "name"),
+    [("exampleville ", "2", "Exampleville"), ("Example", "1", "Exampleville district")],
+    ids=["exact municipality", "top suggestion"],
+)
+def test_city_resolution(network, city, region_id, name):
+    site(
+        network,
+        (1, "Exampleville district", "district"),
+        (2, "Exampleville", "municipality"),
+    )
+
+    text = output_text("search_jobs", {"city": city, "region_id": "99"})
+
+    assert f"near {name}, radius=30km" in text
+    assert network.requests[-1].options["params"]["region_id"] == region_id
+
+
+def test_unknown_city(network):
+    site(network)
+
+    assert "could not locate" in error_text("search_jobs", {"city": "Nowhere"})
+
+
+@pytest.mark.parametrize(
+    ("work_mode", "code", "radius_km", "radius", "period", "sent_period", "unit"),
+    [
+        ("onsite", "0", 17, "radius20", None, "m", "month"),
+        ("remote", "1", 50, "radius60", "h", "h", "hour"),
+        ("hybrid", "2", 4, "radius0", "m", "m", "month"),
+    ],
+)
+def test_search_request_and_text(
+    network, work_mode, code, radius_km, radius, period, sent_period, unit
+):
+    site(network)
+    arguments = {
+        "keyword": "tester",
+        "region_id": "5",
+        "radius_km": radius_km,
+        "page": 2,
+        "min_salary": 900,
+        "work_mode": work_mode,
+    }
+    if period:
+        arguments["salary_period"] = period
+
+    text = output_text("search_jobs", arguments)
+
+    assert text == (
+        f"Found 0 offer(s) for 'tester' near region_id 5, radius={radius_km}km, "
+        f"min salary 900 EUR/{unit}, work mode {work_mode}, page 2.\n"
+        "No matching jobs found."
+    )
+    params = {
+        "page_num": 2,
+        "search_anywhere": "tester",
+        "region_id": "5",
+        "radius": radius,
+        "salary": 900,
+        "salary_period": sent_period,
+        "remote_work": code,
+    }
+    assert network.requests == [("GET", client.LISTING_URL, {"params": params})]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"page": 0}, "page must be"),
+        ({"radius_km": 101}, "radius_km must be between 0 and 100"),
+        ({"radius_km": -1}, "radius_km must be"),
+        ({"min_salary": 0}, "min_salary must be"),
+        ({"min_salary": 900, "salary_period": "y"}, "salary_period must be one of"),
+        ({"salary_period": "m"}, "salary_period requires min_salary"),
+        ({"work_mode": "moon"}, "work_mode must be one of"),
+    ],
+)
+def test_argument_errors(network, arguments, message):
+    assert message in error_text("search_jobs", arguments)
+    assert network.requests == []
+
+
+def test_read_job(network):
+    network.handler = lambda request: network.response(OFFER)
+
+    text = output_text("read_job", {"url": OFFER_URL})
+
+    assert text == "# Kettle tester\n\n- **Employer:** Example Firm\n- **Location:**"
+    assert network.requests == [("GET", OFFER_URL, {"allow_redirects": False})]
+
+
+def redirect(network, location):
+    def handler(request):
+        if len(network.requests) == 1:
+            return network.response(status=301, headers={"location": location})
+        return network.response(OFFER)
+
+    network.handler = handler
+
+
+@pytest.mark.parametrize(
+    ("location", "target"),
+    [
+        ("https://profesia.sk/praca/x/O1", "https://profesia.sk/praca/x/O1"),
+        ("/praca/x/O1", "https://www.profesia.sk/praca/x/O1"),
+    ],
+)
+def test_redirect_on_the_site(network, location, target):
+    redirect(network, location)
+
+    assert "Kettle tester" in output_text("read_job", {"url": OFFER_URL})
+    assert [request.url for request in network.requests] == [OFFER_URL, target]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://example.com/praca/x",
+        "//example.com/praca/x",
+        "http://www.profesia.sk/praca/x",
+        "https://[example.com/",
+    ],
+)
+def test_redirect_off_the_site(network, location):
+    redirect(network, location)
+
+    assert "only profesia.sk" in error_text("read_job", {"url": OFFER_URL})
+    assert len(network.requests) == 1
+
+
+def test_offer_that_does_not_exist(network):
+    redirect(network, "/")
+
+    assert error_text("read_job", {"url": OFFER_URL}) == (
+        f"There is no offer at {OFFER_URL}. Take a URL from a search_jobs result."
+    )
+    assert len(network.requests) == 1
+
+
+def test_redirect_loop(network):
+    network.handler = lambda request: network.response(
+        status=302, headers={"location": OFFER_URL}
+    )
+
+    assert "too many times" in error_text("read_job", {"url": OFFER_URL})
+    assert len(network.requests) == client.MAX_REDIRECTS + 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://www.profesia.sk/praca/x",
+        "https://example.com/praca/x",
+        "https://www.profesia.sk.example.com/",
+        "https://jobs.profesia.sk/",
+        "https://www.profesia.sk@example.com/",
+        "https://www.profesia.sk:8443/",
+        "file:///etc/hosts",
+        "O100",
+    ],
+)
+def test_other_urls_are_not_requested(network, url):
+    assert "only profesia.sk" in error_text("read_job", {"url": url})
+    assert network.requests == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("suggest_location", {"city": "Example"}),
+        ("search_jobs", {}),
+        ("read_job", {"url": OFFER_URL}),
+    ],
+)
+def test_error_status(network, tool, arguments):
+    network.handler = lambda request: network.response(status=500)
+
+    assert "HTTP 500" in error_text(tool, arguments)
