@@ -93,9 +93,10 @@ def test_token_and_suggest_in_one_session(network, monkeypatch):
 
     text = output_text("suggest_location", {"city": "Example"})
 
-    assert json.loads(text) == [
-        {"region_id": "7", "name": "Exampleville", "region_type": "municipality"}
-    ]
+    assert text == (
+        "1 locations shown for 'Example'\n\nLocations\n"
+        "region_id\tname\tregion_type\n7\tExampleville\tmunicipality"
+    )
     assert len(opened) == 1
     assert network.requests == [
         ("GET", client.LISTING_URL, {}),
@@ -130,7 +131,7 @@ def test_city_resolution(network, city, region_id, name):
 
     text = output_text("search_jobs", {"city": city, "region_id": "99"})
 
-    assert f"near {name}, radius=30km" in text
+    assert f"near {name}, radius 30 km" in text
     assert network.requests[-1].options["params"]["region_id"] == region_id
 
 
@@ -150,7 +151,7 @@ def test_radius_as_string(network):
 
     text = output_text("search_jobs", {"region_id": "5", "radius_km": "30"})
 
-    assert "radius=30km" in text
+    assert "radius 30 km" in text
     assert network.requests[-1].options["params"]["radius"] == "radius30"
 
 
@@ -174,7 +175,10 @@ def test_site_wide_search(network):
 
     text = output_text("search_jobs", {"salary_period": "hour"})
 
-    assert text == "Found 0 offer(s) (site-wide), page 1.\nNo matching jobs found."
+    assert text == (
+        "0 offers shown, total not given by the site, page 1, site-wide\n"
+        "No matching offers."
+    )
     assert network.requests == [
         ("GET", client.LISTING_URL, {"params": {"page_num": 1}})
     ]
@@ -209,9 +213,9 @@ def test_search_request_and_text(
     text = output_text("search_jobs", arguments)
 
     assert text == (
-        f"Found 0 offer(s) for 'tester' near region_id 5, radius={radius_km}km, "
-        f"min salary 900 EUR/{unit}, work mode {work_mode}, page 500.\n"
-        "No matching jobs found."
+        "0 offers shown, total not given by the site, page 500, keyword 'tester', "
+        f"near region_id 5, radius {radius_km} km, min salary 900 EUR/{unit}, "
+        f"work mode {work_mode}\nNo offers on this page."
     )
     params = {
         "page_num": 500,
@@ -250,7 +254,9 @@ def test_read_job(network):
 
     text = output_text("read_job", {"url": OFFER_URL})
 
-    assert text == "# Kettle tester\n\n- **Employer:** Example Firm\n- **Location:**"
+    assert text.startswith(
+        "Job offer on profesia.sk\ntitle: Kettle tester\nemployer: Example Firm\n"
+    )
     assert network.requests == [("GET", OFFER_URL, {"allow_redirects": False})]
 
 

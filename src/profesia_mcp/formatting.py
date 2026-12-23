@@ -1,5 +1,3 @@
-import json
-
 from .models import (
     LocationSuggestion,
     Offer,
@@ -8,11 +6,15 @@ from .models import (
     SearchResults,
     WorkMode,
 )
+from .text import Cell, fields, table
 
 
-def format_suggestions(suggestions: list[LocationSuggestion]) -> str:
-    payload = [s.model_dump() for s in suggestions]
-    return json.dumps(payload, ensure_ascii=False, indent=2)
+def format_suggestions(city: str, suggestions: list[LocationSuggestion]) -> str:
+    lines = [f"{len(suggestions)} locations shown for {city!r}"]
+    if not suggestions:
+        lines.append("No place matches this name.")
+    lines += table("Locations", [s.model_dump() for s in suggestions])
+    return "\n".join(lines)
 
 
 def format_search(
@@ -27,65 +29,56 @@ def format_search(
 ) -> str:
     offers, total = results.offers, results.total
     if total is None:
-        # No count rendered (typically zero results): the page itself is
-        # all we know.
-        count = f"Found {len(offers)} offer(s)"
-        tail = f", page {page}.\n"
+        parts = [f"{len(offers)} offers shown, total not given by the site"]
     else:
-        count = (
-            f"Found {total:,} offer(s) matching the search "
-            f"(page {page} lists {len(offers)})"
-        )
-        tail = ".\n"
+        parts = [f"{len(offers)} of {total} offers"]
+    parts.append(f"page {page}")
+    if keyword:
+        parts.append(f"keyword {keyword!r}")
+    parts.append(
+        "site-wide" if where is None else f"near {where}, radius {radius_km} km"
+    )
+    if min_salary:
+        parts.append(f"min salary {min_salary} EUR/{salary_period}")
+    if work_mode != "any":
+        parts.append(f"work mode {work_mode}")
 
-    salary = f", min salary {min_salary} EUR/{salary_period}" if min_salary else ""
-    work = "" if work_mode == "any" else f", work mode {work_mode}"
-    term = "" if not keyword else f" for {keyword!r}"
-    if where is None:
-        head = f"{count}{term} (site-wide){salary}{work}{tail}"
-    else:
-        head = f"{count}{term} near {where}, radius={radius_km}km{salary}{work}{tail}"
-    return head + _offer_table(offers)
-
-
-def format_offer(offer: OfferDetail) -> str:
-    lines = [f"# {offer.title}", ""]
-    meta = [
-        f"- **Employer:** {offer.employer}",
-        f"- **Location:** {offer.location}",
-    ]
-    if offer.employment_type:
-        meta.append(f"- **Employment type:** {offer.employment_type}")
-    if offer.salary:
-        meta.append(f"- **Salary:** {offer.salary}")
-    if offer.posted:
-        meta.append(f"- **Published:** {offer.posted}")
-    if offer.badges:
-        meta.append(f"- **Badges:** {'; '.join(offer.badges)}")
-    lines += meta + [""]
-    if offer.description:
-        lines += ["## Description", "", offer.description, ""]
-    if offer.company:
-        lines += ["## Company", "", offer.company, ""]
-    return "\n".join(lines).rstrip()
-
-
-def _offer_table(offers: list[Offer]) -> str:
+    lines = [", ".join(parts)]
     if not offers:
-        return "No matching jobs found."
-    lines = [
-        "| Title | Employer | Location | Salary | URL | Posted | Extra |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for o in offers:
-        lines.append(
-            f"| {_md_cell(o.title)} | {_md_cell(o.employer)} | {_md_cell(o.location)} "
-            f"| {_md_cell(o.salary)} | {_md_cell(o.url)} "
-            f"| {_md_cell(o.posted)} | {_md_cell('; '.join(o.extra))} |"
-        )
+        lines.append("No matching offers." if page == 1 else "No offers on this page.")
+    lines += table("Offers", [_offer_row(offer) for offer in offers])
     return "\n".join(lines)
 
 
-def _md_cell(text: str | None) -> str:
-    """Make a value safe to place in a markdown table cell."""
-    return (text or "").replace("|", "\\|").replace("\n", " ").strip()
+def format_offer(offer: OfferDetail) -> str:
+    lines = ["Job offer on profesia.sk"]
+    lines += fields(
+        {
+            "title": offer.title,
+            "employer": offer.employer,
+            "location": offer.location,
+            "employment_type": offer.employment_type,
+            "salary": offer.salary,
+            "posted": offer.posted,
+            "badges": "; ".join(offer.badges),
+        }
+    )
+    lines += table("Description", _text_rows(offer.description))
+    lines += table("Company", _text_rows(offer.company))
+    return "\n".join(lines)
+
+
+def _offer_row(offer: Offer) -> dict[str, Cell]:
+    return {
+        "title": offer.title,
+        "employer": offer.employer,
+        "location": offer.location,
+        "salary": offer.salary,
+        "posted": offer.posted,
+        "badges": "; ".join(offer.badges),
+        "url": offer.url,
+    }
+
+
+def _text_rows(text: str) -> list[dict[str, Cell]]:
+    return [{"text": line} for line in text.splitlines() if line.strip()]
