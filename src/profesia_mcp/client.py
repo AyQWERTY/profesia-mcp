@@ -58,6 +58,14 @@ async def fetch_search(
         # fixed here, so curl can follow the redirect.
         response = await http.send(session, "GET", LISTING_URL, params=params)
     http.check_status(response)
+    # A region that the site knows redirects to its own path, such as /praca/kosice/.
+    # An unknown one stays on the plain path and lists offers from the whole site.
+    path = urlsplit(response.url).path
+    if region_id is not None and path == urlsplit(LISTING_URL).path:
+        raise ToolError(
+            f"profesia.sk does not know region_id {region_id!r}. Get a valid one "
+            "from suggest_location, or pass city."
+        )
     return response.text
 
 
