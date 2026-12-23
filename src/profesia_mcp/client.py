@@ -7,8 +7,10 @@ Search model:
   * Basic search is served by ``GET /praca/``.
   * Location is selected with ``region_id`` (a numeric id). The server resolves it
     to the region slug, so names are never slugified here.
-  * Free-text matching uses the scalar ``search_anywhere`` param (space/comma = OR).
-    It must NOT be sent as an array, because that answers with HTTP 500.
+  * Free-text matching uses the scalar ``search_anywhere`` param. Words separated by
+    spaces, or by a comma without a space, must all match. A comma followed by a
+    space separates alternatives. It must NOT be sent as an array, because that
+    answers with HTTP 500.
   * Radius is one of the fixed tokens ``radius0/10/20/30/60/100``.
   * A minimum salary is ``salary`` together with ``salary_period``. Without the
     period the site silently ignores the salary.
@@ -21,37 +23,35 @@ from urllib.parse import urljoin, urlsplit
 from fastmcp.exceptions import ToolError
 
 from . import http, parsing
-from .models import AVAILABLE_RADIUS_KM, SITE_URL, WORK_MODES
+from .models import SITE_URL, RadiusKm, SalaryPeriod, WorkMode
 
 LISTING_URL = f"{SITE_URL}/praca/"
 SUGGEST_URL = f"{SITE_URL}/sk/regions/suggest"
 ALLOWED_HOSTS = frozenset({"www.profesia.sk", "profesia.sk"})
 MAX_REDIRECTS = 5
-
-
-def _snap_radius(km: int) -> str:
-    return "radius" + str(min(AVAILABLE_RADIUS_KM, key=lambda r: abs(r - km)))
+SALARY_PERIODS: dict[SalaryPeriod, str] = {"month": "m", "hour": "h"}
+WORK_MODES: dict[WorkMode, str] = {"onsite": "0", "remote": "1", "hybrid": "2"}
 
 
 async def fetch_search(
     keyword: str | None,
     region_id: str | None,
-    radius_km: int,
+    radius_km: RadiusKm,
     page: int,
-    min_salary: int | None,
-    salary_period: str,
-    work_mode: str | None,
+    min_salary: int,
+    salary_period: SalaryPeriod,
+    work_mode: WorkMode,
 ) -> str:
     params: dict[str, str | int] = {"page_num": page}
     if keyword:
         params["search_anywhere"] = keyword
     if region_id is not None:
         params["region_id"] = region_id
-        params["radius"] = _snap_radius(radius_km)
-    if min_salary is not None:
+        params["radius"] = f"radius{radius_km}"
+    if min_salary:
         params["salary"] = min_salary
-        params["salary_period"] = salary_period
-    if work_mode is not None:
+        params["salary_period"] = SALARY_PERIODS[salary_period]
+    if work_mode != "any":
         params["remote_work"] = WORK_MODES[work_mode]
     async with http.new_session() as session:
         # The site redirects each search to a normalised URL. The requested URL is

@@ -1,18 +1,13 @@
 from importlib.metadata import version
+from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import BeforeValidator, Field, TypeAdapter
 
 from . import client, formatting, parsing
-from .models import (
-    DEFAULT_RADIUS_KM,
-    DEFAULT_SALARY_PERIOD,
-    MAX_RADIUS_KM,
-    SALARY_PERIODS,
-    WORK_MODES,
-    LocationSuggestion,
-)
+from .models import LocationSuggestion, RadiusKm, SalaryPeriod, WorkMode
 
 mcp = FastMCP(
     name="profesia-mcp",
@@ -66,77 +61,94 @@ async def _resolve_region_id(city: str) -> tuple[str, str]:
     return chosen.region_id, chosen.name
 
 
-@mcp.tool(
-    description=(
-        "Resolve a place name into the locations profesia.sk understands. "
-        "Returns a JSON array of {region_id, name, region_type}. Pass a "
-        "place name to search_jobs.city, or a region_id from here to "
-        "search_jobs.region_id, to pin the exact location."
-    ),
-    annotations=_read_only("Suggest a location"),
-)
-async def suggest_location(city: str) -> str:
+@mcp.tool(annotations=_read_only("Suggest a location"), output_schema=None)
+async def suggest_location(
+    city: Annotated[
+        str,
+        Field(pattern=r"\S", description="Place name to look up in Slovakia."),
+    ],
+) -> str:
+    """Resolve a place name into the locations profesia.sk understands.
+
+    Returns a JSON array of {region_id, name, region_type}, empty when no place
+    matches. Pass a name to search_jobs.city, or a region_id to
+    search_jobs.region_id, to pin the exact location.
+    """
     return formatting.format_suggestions(await _suggest(city))
 
 
-@mcp.tool(
-    description=(
-        "Search profesia.sk jobs. Keyword is optional -- omit it to list "
-        "offers matching the other filters. Keyword accepts space or comma for "
-        "matches. Location is optional: pass a Slovak place `city` "
-        "(resolved automatically) or a `region_id` from suggest_location "
-        "to pin the exact spot; omit both for a site-wide search. "
-        "`radius_km` only applies with a location and snaps to "
-        "0/10/20/30/60/100 (max 100). `min_salary` keeps only offers paying at "
-        "least that much, per `salary_period` (`m` = per month, `h` = per hour, "
-        "default `m`); `salary_period` requires `min_salary`. `work_mode` limits "
-        "the offers by where the work is done: `remote` (from home only), "
-        "`onsite` (at the workplace only) or `hybrid` (possibly partly from "
-        "home); omit it for no filter. Returns a markdown "
-        "table preceded by the total number of offers matching the search."
-    ),
-    annotations=_read_only("Search job offers"),
-)
+@mcp.tool(annotations=_read_only("Search job offers"), output_schema=None)
 async def search_jobs(
-    keyword: str | None = None,
-    city: str | None = None,
-    region_id: str | None = None,
-    radius_km: int = DEFAULT_RADIUS_KM,
-    page: int = 1,
-    min_salary: int | None = None,
-    salary_period: str | None = None,
-    work_mode: str | None = None,
+    keyword: Annotated[
+        str | None,
+        Field(
+            description="Words to search for. An offer must match all words "
+            "separated by spaces, or by commas without a space. A comma followed by "
+            "a space separates alternatives, for example 'java developer, python "
+            "developer'. Omit to list all offers that match the other filters."
+        ),
+    ] = None,
+    city: Annotated[
+        str | None,
+        Field(
+            description="Slovak place name, resolved automatically. Takes "
+            "precedence over region_id. Omit both for a site-wide search."
+        ),
+    ] = None,
+    region_id: Annotated[
+        str | None,
+        Field(
+            description="Location id from suggest_location, to pin the exact spot. "
+            "Ignored when city is given."
+        ),
+    ] = None,
+    radius_km: Annotated[
+        RadiusKm,
+        # Pydantic does not convert a string such as "30" to a Literal value.
+        BeforeValidator(TypeAdapter(int).validate_python),
+        Field(
+            description="Distance around city or region_id in km. No effect without "
+            "a location."
+        ),
+    ] = 30,
+    page: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=500,
+            description="Result page, from 1. profesia.sk has no pages above 500, "
+            "so narrow the filters to reach other offers.",
+        ),
+    ] = 1,
+    min_salary: Annotated[
+        int,
+        Field(
+            ge=0,
+            description="Keep offers whose pay can reach this many EUR per "
+            "salary_period. The lower end of a salary range can be below it, and so "
+            "can the amount of an offer that states only a 'from' amount. 0 means "
+            "no salary filter.",
+        ),
+    ] = 0,
+    salary_period: Annotated[
+        SalaryPeriod,
+        Field(description="Period of min_salary. No effect without min_salary."),
+    ] = "month",
+    work_mode: Annotated[
+        WorkMode,
+        Field(
+            description="Where the work is done. remote: from home only. onsite: at "
+            "the workplace only. hybrid: possibly partly from home. any: no filter."
+        ),
+    ] = "any",
 ) -> str:
-    if page < 1:
-        raise ToolError("page must be a positive integer. Pass 1 or higher.")
-    if not 0 <= radius_km <= MAX_RADIUS_KM:
-        raise ToolError(
-            f"radius_km must be between 0 and {MAX_RADIUS_KM}. Pass a value in "
-            "this range."
-        )
-    period = DEFAULT_SALARY_PERIOD
-    if min_salary is not None:
-        if min_salary < 1:
-            raise ToolError(
-                "min_salary must be a positive integer. Pass 1 or higher, or omit it."
-            )
-        if salary_period is not None:
-            period = salary_period
-            if period not in SALARY_PERIODS:
-                raise ToolError(
-                    f"salary_period must be one of {', '.join(SALARY_PERIODS)}. "
-                    "Pass one of these, or omit it."
-                )
-    elif salary_period is not None:
-        raise ToolError(
-            "salary_period requires min_salary. Pass min_salary, or omit salary_period."
-        )
-    if work_mode is not None and work_mode not in WORK_MODES:
-        raise ToolError(
-            f"work_mode must be one of {', '.join(WORK_MODES)}. Pass one of these, "
-            "or omit it."
-        )
+    """Search job offers on profesia.sk.
 
+    Returns a summary line with the total number of offers matching the search,
+    the filters and the page, then a markdown table with one row per offer. An
+    empty cell means that the search results do not show the value. The URL column
+    is the input of read_job.
+    """
     rid, where = region_id, None
     if city is not None:
         # A place name takes precedence over an explicit region_id.
@@ -145,7 +157,7 @@ async def search_jobs(
         where = f"region_id {rid}"
 
     html = await client.fetch_search(
-        keyword, rid, radius_km, page, min_salary, period, work_mode
+        keyword, rid, radius_km, page, min_salary, salary_period, work_mode
     )
     return formatting.format_search(
         parsing.parse_search(html, page),
@@ -154,20 +166,25 @@ async def search_jobs(
         radius_km,
         page,
         min_salary,
-        period,
+        salary_period,
         work_mode,
     )
 
 
-@mcp.tool(
-    description=(
-        "Read full details of a single job offer from its URL (the URL "
-        "column from search_jobs). Returns a markdown document: header "
-        "fields (employer, location, employment type, salary, published "
-        "date), badges, the full description/requirements text and the "
-        "company info block."
-    ),
-    annotations=_read_only("Read one job offer"),
-)
-async def read_job(url: str) -> str:
+@mcp.tool(annotations=_read_only("Read one job offer"), output_schema=None)
+async def read_job(
+    url: Annotated[
+        str,
+        Field(
+            description="Offer URL on profesia.sk, from the URL column of search_jobs."
+        ),
+    ],
+) -> str:
+    """Read the full details of one job offer.
+
+    Returns a markdown document: header fields (employer, location, employment
+    type, salary, published date), badges, the full description and requirements
+    text and the company info block. Employer and location are always shown and
+    can be empty. Any other part that the offer does not have is left out.
+    """
     return formatting.format_offer(parsing.parse_offer(await client.fetch_offer(url)))

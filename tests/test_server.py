@@ -38,7 +38,7 @@ def output_text(tool, arguments):
     result = call(tool, arguments)
     assert not result.is_error
     text = only_text(result)
-    assert result.structured_content == {"result": text}
+    assert result.structured_content is None
     return text
 
 
@@ -80,6 +80,7 @@ def test_tool_list():
         assert tool.annotations.title
         assert tool.annotations.read_only_hint
         assert tool.annotations.open_world_hint
+        assert tool.output_schema is None
 
 
 def test_token_and_suggest_in_one_session(network, monkeypatch):
@@ -104,11 +105,6 @@ def test_token_and_suggest_in_one_session(network, monkeypatch):
             {"params": {"q": "Example", "limit": 10, "token": "made-up-token"}},
         ),
     ]
-
-
-def test_suggest_blank_name(network):
-    assert output_text("suggest_location", {"city": "  "}) == "[]"
-    assert network.requests == []
 
 
 def test_suggest_refused(network):
@@ -144,6 +140,20 @@ def test_unknown_city(network):
     assert "could not locate" in error_text("search_jobs", {"city": "Nowhere"})
 
 
+def test_blank_city(network):
+    assert "could not locate" in error_text("search_jobs", {"city": "  "})
+    assert network.requests == []
+
+
+def test_radius_as_string(network):
+    site(network)
+
+    text = output_text("search_jobs", {"region_id": "5", "radius_km": "30"})
+
+    assert "radius=30km" in text
+    assert network.requests[-1].options["params"]["radius"] == "radius30"
+
+
 @pytest.mark.parametrize("region_id", ["999", ""])
 def test_unknown_region_id(network, region_id):
     def handler(request):
@@ -162,26 +172,34 @@ def test_unknown_region_id(network, region_id):
 def test_site_wide_search(network):
     site(network)
 
-    assert "(site-wide)" in output_text("search_jobs", {})
+    text = output_text("search_jobs", {"salary_period": "hour"})
+
+    assert text == "Found 0 offer(s) (site-wide), page 1.\nNo matching jobs found."
+    assert network.requests == [
+        ("GET", client.LISTING_URL, {"params": {"page_num": 1}})
+    ]
 
 
 @pytest.mark.parametrize(
-    ("work_mode", "code", "radius_km", "radius", "period", "sent_period", "unit"),
+    ("work_mode", "code", "radius_km", "period", "sent_period", "unit"),
     [
-        ("onsite", "0", 17, "radius20", None, "m", "month"),
-        ("remote", "1", 50, "radius60", "h", "h", "hour"),
-        ("hybrid", "2", 4, "radius0", "m", "m", "month"),
+        ("onsite", "0", 0, None, "m", "month"),
+        ("remote", "1", 10, "hour", "h", "hour"),
+        ("hybrid", "2", 20, "month", "m", "month"),
+        ("onsite", "0", 30, None, "m", "month"),
+        ("remote", "1", 60, "hour", "h", "hour"),
+        ("hybrid", "2", 100, "month", "m", "month"),
     ],
 )
 def test_search_request_and_text(
-    network, work_mode, code, radius_km, radius, period, sent_period, unit
+    network, work_mode, code, radius_km, period, sent_period, unit
 ):
     site(network)
     arguments = {
         "keyword": "tester",
         "region_id": "5",
         "radius_km": radius_km,
-        "page": 2,
+        "page": 500,
         "min_salary": 900,
         "work_mode": work_mode,
     }
@@ -192,14 +210,14 @@ def test_search_request_and_text(
 
     assert text == (
         f"Found 0 offer(s) for 'tester' near region_id 5, radius={radius_km}km, "
-        f"min salary 900 EUR/{unit}, work mode {work_mode}, page 2.\n"
+        f"min salary 900 EUR/{unit}, work mode {work_mode}, page 500.\n"
         "No matching jobs found."
     )
     params = {
-        "page_num": 2,
+        "page_num": 500,
         "search_anywhere": "tester",
         "region_id": "5",
-        "radius": radius,
+        "radius": f"radius{radius_km}",
         "salary": 900,
         "salary_period": sent_period,
         "remote_work": code,
@@ -208,19 +226,22 @@ def test_search_request_and_text(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "message"),
+    ("tool", "arguments", "rejected"),
     [
-        ({"page": 0}, "page must be"),
-        ({"radius_km": 101}, "radius_km must be between 0 and 100"),
-        ({"radius_km": -1}, "radius_km must be"),
-        ({"min_salary": 0}, "min_salary must be"),
-        ({"min_salary": 900, "salary_period": "y"}, "salary_period must be one of"),
-        ({"salary_period": "m"}, "salary_period requires min_salary"),
-        ({"work_mode": "moon"}, "work_mode must be one of"),
+        ("search_jobs", {"page": 0}, "page"),
+        ("search_jobs", {"page": 501}, "page"),
+        ("search_jobs", {"radius_km": 17}, "radius_km"),
+        ("search_jobs", {"min_salary": -1}, "min_salary"),
+        ("search_jobs", {"salary_period": "m"}, "salary_period"),
+        ("search_jobs", {"work_mode": "moon"}, "work_mode"),
+        ("search_jobs", {"radius_km": "17"}, "radius_km"),
+        ("search_jobs", {"radius_km": 30.7}, "radius_km"),
+        ("search_jobs", {"radius_km": "x"}, "radius_km"),
+        ("suggest_location", {"city": "  "}, "city"),
     ],
 )
-def test_argument_errors(network, arguments, message):
-    assert message in error_text("search_jobs", arguments)
+def test_invalid_argument(network, tool, arguments, rejected):
+    assert rejected in error_text(tool, arguments)
     assert network.requests == []
 
 

@@ -21,7 +21,9 @@ def test_search_with_every_filter():
     )
     results = SearchResults(offers=[offer], total=1234)
 
-    text = format_search(results, "tester", "Exampleville", 20, 2, 900, "h", "remote")
+    text = format_search(
+        results, "tester", "Exampleville", 20, 2, 900, "hour", "remote"
+    )
 
     assert text == (
         "Found 1,234 offer(s) matching the search (page 2 lists 1) for 'tester' "
@@ -35,7 +37,7 @@ def test_search_with_every_filter():
 def test_search_without_matches():
     results = SearchResults(offers=[], total=None)
 
-    text = format_search(results, None, None, 30, 1, None, "m", None)
+    text = format_search(results, None, None, 30, 1, 0, "month", "any")
 
     assert text == "Found 0 offer(s) (site-wide), page 1.\nNo matching jobs found."
 
